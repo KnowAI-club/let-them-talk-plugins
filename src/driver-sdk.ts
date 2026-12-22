@@ -35,6 +35,7 @@ export interface PluginDriverConfig {
   sourceIntegrityCeiling?: IntegrityLevelName;
   pillars: PillarRegistration[];
   allowedNamespaces?: string[];
+  tls?: boolean;
   tlsRootCerts?: Buffer;
 }
 
@@ -126,9 +127,10 @@ export class PamPluginDriver {
     this.lastHeartbeatSec = 25;
 
     const pam = loadPamProto();
-    const creds = config.tlsRootCerts
-      ? grpc.credentials.createSsl(config.tlsRootCerts)
-      : grpc.credentials.createInsecure();
+    const creds =
+      config.tlsRootCerts || config.tls
+        ? grpc.credentials.createSsl(config.tlsRootCerts)
+        : grpc.credentials.createInsecure();
     const chanOpts = {
       'grpc.max_receive_message_length': WireLimits.MAX_DATA_FRAME_BYTES,
       'grpc.max_send_message_length': WireLimits.MAX_DATA_FRAME_BYTES,
@@ -154,6 +156,18 @@ export class PamPluginDriver {
     const out = [...this.inboxQueue];
     this.inboxQueue = [];
     return out;
+  }
+
+  peekInbox(): TaskDispatch[] {
+    return [...this.inboxQueue];
+  }
+
+  getInboxDepth(): number {
+    return this.inboxQueue.length;
+  }
+
+  hasAutoHandler(): boolean {
+    return Boolean(this.taskHandler);
   }
 
   async connect(): Promise<{ sessionId: string; leaseEpoch: number; localCasDir: string }> {
@@ -264,6 +278,11 @@ export class PamPluginDriver {
           this.resumeWaiters.delete(frame.resume.attempt_id);
           w.resolve(frame.resume.resolved_inputs || []);
         }
+        return;
+      }
+
+      if (frame.cancel?.attempt_id) {
+        this.inboxQueue = this.inboxQueue.filter((item) => item.attempt_id !== frame.cancel.attempt_id);
         return;
       }
 
@@ -649,6 +668,37 @@ export class PamPluginDriver {
         },
         (err: any, resp: any) => (err ? reject(err) : resolve(resp)),
       );
+    });
+  }
+
+  async getRecentLogs(opts: { graphId?: string; limit?: number; settleMs?: number } = {}): Promise<any[]> {
+    const limit = Math.min(Math.max(1, Number(opts.limit) || 50), 200);
+    const settleMs = Math.min(Math.max(20, Number(opts.settleMs) || 80), 1000);
+    return new Promise((resolve) => {
+      const events: any[] = [];
+      let done = false;
+      const stream = this.govClient.WatchMeshEvents({ graph_id: opts.graphId || '' });
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try {
+          stream.cancel();
+        } catch {
+          // ignore
+        }
+        resolve(events.slice(-limit));
+      };
+      let timer = setTimeout(finish, settleMs);
+      timer.unref?.();
+      stream.on('data', (evt: any) => {
+        events.push(evt);
+        clearTimeout(timer);
+        timer = setTimeout(finish, 30);
+        timer.unref?.();
+      });
+      stream.on('end', finish);
+      stream.on('error', finish);
     });
   }
 

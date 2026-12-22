@@ -29,6 +29,7 @@ export interface CloudIngressOptions {
   getBranding?: () => MeshBrandingSettings;
   drivers: Map<string, PamPluginDriver>;
   wakeProvider?: WakeProvider;
+  onConsumerActivity?: (pluginId: string, tsMs: number) => void;
 }
 
 const MCP_TOOLS = [
@@ -50,10 +51,60 @@ const MCP_TOOLS = [
         prompt: { type: 'string' },
         pillars: { type: 'array', items: { type: 'string', enum: ['RESEARCH', 'CONTENT', 'MEMORY', 'TASKS', 'CODING'] } },
         namespace: { type: 'string' },
-        target_tool_id: { type: 'string' },
+        target_plugin_id: {
+          type: 'string',
+          description: 'Optional explicit plugin ID to route this task to (e.g. claude-duet, chatgpt-dots, gemini-spark, grok-bot, meta-muse, muse-spark).',
+        },
+        target_tool_id: {
+          type: 'string',
+          description: 'Optional tool ID for DIFC policy check (or plugin-prefixed tool/alias such as grok_bot.x_research or chatgpt-dots).',
+        },
         wait_ms: { type: 'number', description: 'Optional ms to wait for TaskGraph completion and hydrate artifact outputs (default 0 = async).' },
       },
       required: ['prompt'],
+    },
+  },
+  {
+    name: 'pam_get_task_graph',
+    title: 'Get Task Graph Status & Outputs',
+    description:
+      'Retrieves the current execution status (RUNNING, COMPLETED, FAILED, or NOT_FOUND) and hydrated node outputs for an existing task graph by graph_id without modifying server state.',
+    annotations: {
+      title: 'Get Task Graph Status & Outputs',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graph_id: { type: 'string', description: 'The task graph ID returned by pam_submit_task (e.g. grp_...).' },
+        wait_ms: { type: 'number', description: 'Optional ms to wait for completion before returning current status (default 0 = immediate snapshot).' },
+      },
+      required: ['graph_id'],
+    },
+  },
+  {
+    name: 'pam_get_logs',
+    title: 'Read Mesh Audit Logs',
+    description:
+      'Reads recent structured mesh audit events (TRANSPORT, ROUTER, DAG, MEMORY, DIFC, APPROVAL, SETTINGS), optionally filtered by graph_id, plugin_id, or category.',
+    annotations: {
+      title: 'Read Mesh Audit Logs',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        graph_id: { type: 'string', description: 'Optional graph_id filter (e.g. grp_...).' },
+        plugin_id: { type: 'string', description: 'Optional plugin_id filter (e.g. claude-duet).' },
+        category: { type: 'string', description: 'Optional category filter (TRANSPORT, ROUTER, DAG, MEMORY, DIFC, APPROVAL, SETTINGS).' },
+        limit: { type: 'number', description: 'Maximum log entries to return (default 50, max 200).' },
+      },
     },
   },
   {
@@ -68,7 +119,15 @@ const MCP_TOOLS = [
       idempotentHint: false,
       openWorldHint: true,
     },
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        peek_only: {
+          type: 'boolean',
+          description: 'If true, inspect queued pending tasks without removing them from the inbox.',
+        },
+      },
+    },
   },
   {
     name: 'pam_reply_task',
@@ -89,6 +148,10 @@ const MCP_TOOLS = [
         summary: { type: 'string' },
         content: { type: 'string' },
         mime_type: { type: 'string' },
+        outcome: {
+          type: 'string',
+          enum: ['OUTCOME_SUCCEEDED', 'OUTCOME_PARTIAL', 'OUTCOME_REFUSED_CAPABILITY'],
+        },
       },
       required: ['attempt_id', 'content'],
     },
@@ -108,13 +171,17 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        tier: { type: 'string', enum: ['TIER_SCRATCH', 'TIER_EPISODIC', 'TIER_CANONICAL'] },
+        tier: {
+          type: 'string',
+          enum: ['TIER_SCRATCH', 'TIER_EPISODIC', 'TIER_CANONICAL', 'SCRATCH', 'EPISODIC', 'CANONICAL'],
+        },
         namespace: { type: 'string' },
         entity_id: { type: 'string' },
         attribute_slot: { type: 'string' },
         slot_id: { type: 'string' },
         value_text: { type: 'string' },
         expected_slot_revision: { type: 'number' },
+        ttl_sec: { type: 'number' },
       },
       required: ['value_text'],
     },
@@ -136,7 +203,16 @@ const MCP_TOOLS = [
       properties: {
         namespace: { type: 'string' },
         query: { type: 'string' },
-        tiers: { type: 'array', items: { type: 'string' } },
+        tiers: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['TIER_CANONICAL', 'TIER_EPISODIC', 'TIER_SCRATCH', 'CANONICAL', 'EPISODIC', 'SCRATCH'],
+          },
+        },
+        include_superseded: { type: 'boolean' },
+        scratch_graph_id: { type: 'string' },
+        limit: { type: 'number' },
       },
       required: ['namespace'],
     },
@@ -223,17 +299,218 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        pillar: { type: 'string', enum: ['PILLAR_RESEARCH', 'PILLAR_CONTENT', 'PILLAR_MEMORY', 'PILLAR_TASKS', 'PILLAR_CODING'] },
+        pillar: {
+          type: 'string',
+          enum: [
+            'PILLAR_RESEARCH',
+            'PILLAR_CONTENT',
+            'PILLAR_MEMORY',
+            'PILLAR_TASKS',
+            'PILLAR_CODING',
+            'RESEARCH',
+            'CONTENT',
+            'MEMORY',
+            'TASKS',
+            'CODING',
+          ],
+          description: 'Optional pillar to inspect; omit to inspect all 5 pillars and live connector status.',
+        },
       },
-      required: ['pillar'],
     },
   },
 ];
+
+const PLUGIN_ALIASES: Record<string, string> = {
+  'claude': 'claude-duet',
+  'claude-duet': 'claude-duet',
+  'claude_duet': 'claude-duet',
+  'claudeduet': 'claude-duet',
+  'chatgpt': 'chatgpt-dots',
+  'chatgpt-dots': 'chatgpt-dots',
+  'chatgpt_dots': 'chatgpt-dots',
+  'chatgpts': 'chatgpt-dots',
+  'openai': 'chatgpt-dots',
+  'openai-dots': 'chatgpt-dots',
+  'gemini': 'gemini-spark',
+  'gemini-spark': 'gemini-spark',
+  'gemini_spark': 'gemini-spark',
+  'grok': 'grok-bot',
+  'grok-bot': 'grok-bot',
+  'grok_bot': 'grok-bot',
+  'grokbot': 'grok-bot',
+  'meta-muse': 'meta-muse',
+  'meta_muse': 'meta-muse',
+  'metamuse': 'meta-muse',
+  'muse': 'meta-muse',
+  'muse-spark': 'muse-spark',
+  'muse_spark': 'muse-spark',
+  'musespark': 'muse-spark',
+};
+
+function normalizePluginTarget(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const slug = trimmed.toLowerCase().replace(/\s+/g, '-');
+  return PLUGIN_ALIASES[slug] || PLUGIN_ALIASES[slug.replace(/_/g, '-')] || trimmed;
+}
+
+function resolveExplicitTarget(args: Record<string, any>): { explicitPluginId: string; targetToolId: string } {
+  const rawPlugin = typeof args.target_plugin_id === 'string' ? args.target_plugin_id.trim() : '';
+  const rawTool = typeof args.target_tool_id === 'string' ? args.target_tool_id.trim() : '';
+
+  if (rawPlugin) {
+    return {
+      explicitPluginId: normalizePluginTarget(rawPlugin),
+      targetToolId: rawTool || 'mesh.read_only',
+    };
+  }
+  if (!rawTool) {
+    return { explicitPluginId: '', targetToolId: '' };
+  }
+
+  // Dotted tool ID like "grok_bot.x_research" or "chatgpt_dots.web_search"
+  const dotIdx = rawTool.indexOf('.');
+  if (dotIdx > 0) {
+    const prefix = rawTool.slice(0, dotIdx).toLowerCase().replace(/\s+/g, '-');
+    const mapped = PLUGIN_ALIASES[prefix] || PLUGIN_ALIASES[prefix.replace(/_/g, '-')] || '';
+    return { explicitPluginId: mapped, targetToolId: rawTool };
+  }
+
+  // Bare plugin ID or display name passed in target_tool_id (e.g. "chatgpt-dots", "ChatGPT Dots", "Grok")
+  const slug = rawTool.toLowerCase().replace(/\s+/g, '-');
+  const mapped = PLUGIN_ALIASES[slug] || PLUGIN_ALIASES[slug.replace(/_/g, '-')];
+  if (mapped) {
+    return { explicitPluginId: mapped, targetToolId: 'mesh.read_only' };
+  }
+  return { explicitPluginId: '', targetToolId: rawTool };
+}
+
+function buildExplicitTaskGraph(
+  prompt: string,
+  pillars: string[],
+  namespace: string,
+  explicitPluginId: string,
+  targetToolId: string,
+) {
+  const graphId = `grp_${crypto.randomBytes(6).toString('hex')}`;
+  const set = new Set(pillars.map((p) => String(p).toUpperCase().replace(/^PILLAR_/, '')));
+  if (set.size === 0) set.add('RESEARCH');
+
+  const specs: Array<{ key: string; id: string; pillar: string; directive: string }> = [
+    { key: 'MEMORY', id: 'n_memory', pillar: CapabilityPillar.MEMORY, directive: 'Recall verified facts & past decisions' },
+    { key: 'RESEARCH', id: 'n_research', pillar: CapabilityPillar.RESEARCH, directive: 'Gather live trends, evidence & references' },
+    { key: 'CODING', id: 'n_coding', pillar: CapabilityPillar.CODING, directive: 'Architect & implement verified code artifacts' },
+    { key: 'TASKS', id: 'n_tasks', pillar: CapabilityPillar.TASKS, directive: 'Schedule calendar, workspace sheets & operational tasks' },
+    { key: 'CONTENT', id: 'n_content', pillar: CapabilityPillar.CONTENT, directive: 'Draft high-impact social/creator packaging' },
+  ];
+
+  const nodes = specs
+    .filter((s) => set.has(s.key))
+    .map((s) => ({
+      node_id: s.id,
+      pillar: s.pillar,
+      explicit_plugin_id: explicitPluginId || undefined,
+      instruction: `[${s.pillar}] ${s.directive} — Context: ${prompt}`,
+      target_tool_id: targetToolId || 'mesh.read_only',
+      static_inputs: [],
+      fallbacks: explicitPluginId ? [] : [CapabilityPillar.RESEARCH, CapabilityPillar.CODING],
+    }));
+
+  const has = (id: string) => nodes.some((n) => n.node_id === id);
+  const edges: Array<{ from_node: string; to_node: string; role: string }> = [];
+  if (has('n_memory') && has('n_research')) edges.push({ from_node: 'n_memory', to_node: 'n_research', role: 'prior_memory' });
+  if (has('n_research') && has('n_coding')) edges.push({ from_node: 'n_research', to_node: 'n_coding', role: 'research_evidence' });
+  if (has('n_research') && has('n_tasks')) edges.push({ from_node: 'n_research', to_node: 'n_tasks', role: 'research_evidence' });
+  if (has('n_coding') && has('n_content')) edges.push({ from_node: 'n_coding', to_node: 'n_content', role: 'technical_artifact' });
+  else if (has('n_research') && has('n_content')) edges.push({ from_node: 'n_research', to_node: 'n_content', role: 'research_evidence' });
+  if (has('n_tasks') && has('n_content')) edges.push({ from_node: 'n_tasks', to_node: 'n_content', role: 'schedule_context' });
+
+  return { graph_id: graphId, nodes, edges, namespace: namespace || 'global' };
+}
+
+function normalizeMemoryTier(raw: unknown): any {
+  const u = String(raw || '').trim().toUpperCase();
+  if (!u) return MemoryTier.CANONICAL;
+  if (u === 'CANONICAL' || u === 'TIER_CANONICAL') return MemoryTier.CANONICAL;
+  if (u === 'EPISODIC' || u === 'TIER_EPISODIC') return MemoryTier.EPISODIC;
+  if (u === 'SCRATCH' || u === 'TIER_SCRATCH') return MemoryTier.SCRATCH;
+  return u;
+}
+
+function normalizePillar(raw: unknown): any {
+  const u = String(raw || '').trim().toUpperCase();
+  if (!u) return '';
+  if (u === 'RESEARCH' || u === 'PILLAR_RESEARCH') return CapabilityPillar.RESEARCH;
+  if (u === 'CONTENT' || u === 'PILLAR_CONTENT') return CapabilityPillar.CONTENT;
+  if (u === 'MEMORY' || u === 'PILLAR_MEMORY') return CapabilityPillar.MEMORY;
+  if (u === 'TASKS' || u === 'PILLAR_TASKS') return CapabilityPillar.TASKS;
+  if (u === 'CODING' || u === 'PILLAR_CODING') return CapabilityPillar.CODING;
+  return u;
+}
+
+function normalizeMcpNamespace(raw: unknown): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed || trimmed === 'global') return 'global';
+  // Preserve explicit prefixes (project:*, repo:*, social:*, workspace:*, campaign:*) for strict DIFC RBAC
+  if (trimmed.includes(':')) return trimmed;
+  return `project:${trimmed}`;
+}
+
+function normalizeOutcome(raw: unknown): any {
+  const u = String(raw || '').trim().toUpperCase();
+  if (!u || u === 'SUCCEEDED' || u === 'OUTCOME_SUCCEEDED') return OutcomeCode.SUCCEEDED;
+  if (u === 'PARTIAL' || u === 'OUTCOME_PARTIAL') return OutcomeCode.PARTIAL;
+  if (u === 'REFUSED_CAPABILITY' || u === 'OUTCOME_REFUSED_CAPABILITY') return OutcomeCode.REFUSED_CAPABILITY;
+  return OutcomeCode.SUCCEEDED;
+}
+
+function inferPillarsFromPrompt(prompt: string): string[] {
+  const text = String(prompt || '');
+  const out: string[] = [];
+  if (/\b(memory|remember|recall|fact|decision|context|store|save)\b/i.test(text)) out.push('MEMORY');
+  if (/\b(research|trend|competitor|community|communities|market|evidence|analyze|find|compare|survey|pain point)\b/i.test(text)) out.push('RESEARCH');
+  if (/\b(code|typescript|javascript|node|python|snippet|api|function|implement|webhook|cli|sdk|verifier)\b/i.test(text)) out.push('CODING');
+  if (/\b(task|checklist|schedule|calendar|rollout|timeline|todo|milestone|step)\b/i.test(text)) out.push('TASKS');
+  if (/\b(content|post|reel|youtube|instagram|tweet|thread|blog|copy|hook|announcement|draft|pitch)\b/i.test(text)) out.push('CONTENT');
+  return out.length > 0 ? out : ['RESEARCH'];
+}
+
+export interface McpRuntimeContext {
+  getConnectorStatus?: () => Record<string, any>;
+}
+
+async function hydrateTaskGraphOutputs(driver: PamPluginDriver, awaited: any) {
+  const hydratedOutputs = await Promise.all(
+    (awaited.outputs || []).map(async (out: any) => {
+      let artifactText = '';
+      if (out.artifact) {
+        try {
+          const buf = await driver.getArtifact(out.artifact);
+          artifactText = buf.toString('utf8');
+        } catch {
+          artifactText = out.artifact.synopsis || '';
+        }
+      }
+      return {
+        ...out,
+        artifact_text: artifactText,
+      };
+    }),
+  );
+  return {
+    graph_id: awaited.graph_id,
+    completed: Boolean(awaited.completed),
+    status: awaited.status,
+    outputs: hydratedOutputs,
+  };
+}
 
 async function handleSingleMcpJsonRpc(
   driver: PamPluginDriver,
   body: any,
   appSlug = resolveDefaultBranding().app_slug,
+  context?: McpRuntimeContext,
 ): Promise<any | null> {
   if (!body || typeof body !== 'object') {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
@@ -291,114 +568,188 @@ async function handleSingleMcpJsonRpc(
     const args = body.params?.arguments ?? {};
     let data: any;
 
-    if (name === 'pam_submit_task') {
-      const pillars: string[] = args.pillars && args.pillars.length > 0 ? args.pillars : ['RESEARCH'];
-      let mask = 0;
-      for (const p of pillars) {
-        if (p === 'RESEARCH') mask |= PillarMask.RESEARCH;
-        if (p === 'CONTENT') mask |= PillarMask.CONTENT;
-        if (p === 'MEMORY') mask |= PillarMask.MEMORY;
-        if (p === 'TASKS') mask |= PillarMask.TASKS;
-        if (p === 'CODING') mask |= PillarMask.CODING;
-      }
-      data = await driver.submitTaskGraph({
-        compound: {
-          pillars_mask: mask,
-          prompt: args.prompt,
-          namespace: args.namespace || 'global',
-        },
-      });
+    try {
+      if (name === 'pam_submit_task') {
+        const pillars: string[] =
+          Array.isArray(args.pillars) && args.pillars.length > 0
+            ? args.pillars
+            : inferPillarsFromPrompt(args.prompt);
+        const namespace = normalizeMcpNamespace(args.namespace);
+        const { explicitPluginId, targetToolId } = resolveExplicitTarget(args);
 
-      const waitMs = Number(args.wait_ms ?? 0);
-      if (waitMs > 0 && data?.graph_id) {
-        const awaited = await driver.awaitTaskGraph(data.graph_id, waitMs);
-        const hydratedOutputs = await Promise.all(
-          (awaited.outputs || []).map(async (out) => {
-            let artifactText = '';
-            if (out.artifact) {
-              try {
-                const buf = await driver.getArtifact(out.artifact);
-                artifactText = buf.toString('utf8');
-              } catch {
-                artifactText = out.artifact.synopsis || '';
-              }
-            }
-            return {
-              ...out,
-              artifact_text: artifactText,
-            };
-          }),
-        );
+        if (explicitPluginId || targetToolId) {
+          const graph = buildExplicitTaskGraph(
+            args.prompt,
+            pillars,
+            namespace,
+            explicitPluginId,
+            targetToolId,
+          );
+          data = await driver.submitTaskGraph({ graph: graph as any });
+        } else {
+          let mask = 0;
+          for (const p of pillars) {
+            const u = String(p).toUpperCase().replace(/^PILLAR_/, '');
+            if (u === 'RESEARCH') mask |= PillarMask.RESEARCH;
+            if (u === 'CONTENT') mask |= PillarMask.CONTENT;
+            if (u === 'MEMORY') mask |= PillarMask.MEMORY;
+            if (u === 'TASKS') mask |= PillarMask.TASKS;
+            if (u === 'CODING') mask |= PillarMask.CODING;
+          }
+          data = await driver.submitTaskGraph({
+            compound: {
+              pillars_mask: mask,
+              prompt: args.prompt,
+              namespace,
+            },
+          });
+        }
+
+        const waitMs = Number(args.wait_ms ?? 0);
+        if (waitMs > 0 && data?.graph_id) {
+          const awaited = await driver.awaitTaskGraph(data.graph_id, waitMs);
+          const hydrated = await hydrateTaskGraphOutputs(driver, awaited);
+          data = {
+            ...data,
+            completed: hydrated.completed,
+            status: hydrated.status,
+            outputs: hydrated.outputs,
+          };
+        }
+      } else if (name === 'pam_get_task_graph') {
+        const graphId = String(args.graph_id || '').trim();
+        if (!graphId) throw new Error('graph_id is required');
+        const waitMs = Math.max(0, Number(args.wait_ms ?? 0));
+        const awaited = await driver.awaitTaskGraph(graphId, waitMs);
+        const hydrated = await hydrateTaskGraphOutputs(driver, awaited);
+        const events = await driver.getRecentLogs({ graphId, limit: 30 });
         data = {
-          ...data,
-          completed: awaited.completed,
-          status: awaited.status,
-          outputs: hydratedOutputs,
+          ...hydrated,
+          events,
+          ...(context?.getConnectorStatus ? { connector_status: context.getConnectorStatus() } : {}),
+        };
+      } else if (name === 'pam_get_logs') {
+        const graphId = typeof args.graph_id === 'string' ? args.graph_id.trim() : '';
+        const pluginId = typeof args.plugin_id === 'string' ? args.plugin_id.trim() : '';
+        const category = typeof args.category === 'string' ? args.category.trim().toUpperCase() : '';
+        const limit = Math.min(Math.max(1, Number(args.limit) || 50), 200);
+        let logs = await driver.getRecentLogs({ graphId, limit: 200 });
+        if (pluginId) logs = logs.filter((e: any) => e.plugin_id === pluginId);
+        if (category) logs = logs.filter((e: any) => String(e.category || '').toUpperCase() === category);
+        data = { count: Math.min(logs.length, limit), logs: logs.slice(-limit) };
+      } else if (name === 'pam_drain_inbox') {
+        const tasks = args.peek_only ? driver.peekInbox() : driver.drainInbox();
+        data = { pending_tasks: tasks, peek_only: Boolean(args.peek_only) };
+      } else if (name === 'pam_reply_task') {
+        const attemptId = String(args.attempt_id || '').trim();
+        if (!attemptId) throw new Error('attempt_id is required');
+        const content = String(args.content ?? '');
+        const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : content.slice(0, 120) || 'Completed via MCP';
+        const outcome = normalizeOutcome(args.outcome);
+        const ref = await driver.putArtifact(
+          content,
+          args.mime_type || 'text/markdown',
+          summary,
+        );
+        driver.sendTaskComplete(attemptId, outcome, ref, 50, summary);
+        data = { ok: true, attempt_id: attemptId, outcome, artifact: ref };
+      } else if (name === 'pam_memory_put') {
+        const tier = normalizeMemoryTier(args.tier);
+        const namespace = normalizeMcpNamespace(args.namespace);
+        data = await driver.putMemory({
+          tier,
+          slotId: args.slot_id,
+          canonical:
+            tier === MemoryTier.CANONICAL
+              ? {
+                  namespace,
+                  entity_id: args.entity_id || 'user:self',
+                  attribute_slot: args.attribute_slot || 'general.note',
+                }
+              : { namespace, entity_id: '', attribute_slot: '' },
+          valueText: String(args.value_text ?? ''),
+          expectedSlotRevision: args.expected_slot_revision ?? 0,
+          ttlSec: args.ttl_sec,
+        });
+      } else if (name === 'pam_memory_query') {
+        const namespace = normalizeMcpNamespace(args.namespace);
+        const tiers =
+          Array.isArray(args.tiers) && args.tiers.length > 0
+            ? args.tiers.map(normalizeMemoryTier)
+            : [MemoryTier.CANONICAL, MemoryTier.EPISODIC];
+        data = await driver.queryMemory({
+          namespace,
+          ftsQuery: args.query || '',
+          tiers,
+          includeSuperseded: Boolean(args.include_superseded),
+          scratchGraphId: typeof args.scratch_graph_id === 'string' ? args.scratch_graph_id.trim() : '',
+          limit: args.limit ? Number(args.limit) : undefined,
+        });
+      } else if (name === 'pam_memory_link') {
+        data = await driver.linkMemory(args.from_memory_id, args.to_memory_id, args.relation || 'DEPENDS_ON');
+      } else if (name === 'pam_memory_resolve') {
+        data = await driver.resolveMemoryConflict(
+          args.winning_memory_id,
+          args.losing_memory_id,
+          args.resolution_note || '',
+        );
+      } else if (name === 'pam_artifact_feedback') {
+        await driver.reportArtifactFeedback(
+          args.producer_attempt_id,
+          args.sha256_hex,
+          Boolean(args.accepted),
+          args.reason || '',
+        );
+        data = { ok: true };
+      } else if (name === 'pam_inspect_routes') {
+        const connectorStatus = context?.getConnectorStatus?.();
+        const normalizedPillar = normalizePillar(args.pillar);
+        if (normalizedPillar) {
+          const res = await driver.inspectRoutes(normalizedPillar);
+          data = {
+            pillar: normalizedPillar,
+            ...res,
+            ...(connectorStatus ? { connector_status: connectorStatus } : {}),
+          };
+        } else {
+          const allPillars = [
+            CapabilityPillar.RESEARCH,
+            CapabilityPillar.CONTENT,
+            CapabilityPillar.MEMORY,
+            CapabilityPillar.TASKS,
+            CapabilityPillar.CODING,
+          ];
+          const entries = await Promise.all(
+            allPillars.map(async (p) => [p, (await driver.inspectRoutes(p)).candidates || []] as const),
+          );
+          data = {
+            pillars: Object.fromEntries(entries),
+            ...(connectorStatus ? { connector_status: connectorStatus } : {}),
+          };
+        }
+      } else {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: `Unknown MCP tool: ${name}` },
         };
       }
-    } else if (name === 'pam_drain_inbox') {
-      data = { pending_tasks: driver.drainInbox() };
-    } else if (name === 'pam_reply_task') {
-      const ref = await driver.putArtifact(
-        args.content,
-        args.mime_type || 'text/markdown',
-        args.summary || args.content.slice(0, 120),
-      );
-      driver.sendTaskComplete(args.attempt_id, OutcomeCode.SUCCEEDED, ref, 50, args.summary || 'Completed via MCP');
-      data = { ok: true, artifact: ref };
-    } else if (name === 'pam_memory_put') {
-      const tier = args.tier || MemoryTier.CANONICAL;
-      data = await driver.putMemory({
-        tier,
-        slotId: args.slot_id,
-        canonical:
-          tier === MemoryTier.CANONICAL
-            ? {
-                namespace: args.namespace || 'global',
-                entity_id: args.entity_id || 'user:self',
-                attribute_slot: args.attribute_slot || 'general.note',
-              }
-            : { namespace: args.namespace || 'global', entity_id: '', attribute_slot: '' },
-        valueText: args.value_text,
-        expectedSlotRevision: args.expected_slot_revision ?? 0,
-      });
-    } else if (name === 'pam_memory_query') {
-      data = await driver.queryMemory({
-        namespace: args.namespace || 'global',
-        ftsQuery: args.query || '',
-        tiers: args.tiers || [MemoryTier.CANONICAL],
-      });
-    } else if (name === 'pam_memory_link') {
-      data = await driver.linkMemory(args.from_memory_id, args.to_memory_id, args.relation || 'DEPENDS_ON');
-    } else if (name === 'pam_memory_resolve') {
-      data = await driver.resolveMemoryConflict(
-        args.winning_memory_id,
-        args.losing_memory_id,
-        args.resolution_note || '',
-      );
-    } else if (name === 'pam_artifact_feedback') {
-      await driver.reportArtifactFeedback(
-        args.producer_attempt_id,
-        args.sha256_hex,
-        Boolean(args.accepted),
-        args.reason || '',
-      );
-      data = { ok: true };
-    } else if (name === 'pam_inspect_routes') {
-      data = await driver.inspectRoutes(args.pillar || CapabilityPillar.RESEARCH);
-    } else {
+
       return {
         jsonrpc: '2.0',
         id,
-        error: { code: -32601, message: `Unknown MCP tool: ${name}` },
+        result: { content: [{ type: 'text', text: JSON.stringify(data) }] },
+      };
+    } catch (err: any) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: String(err?.details || err?.message || 'Tool execution error') }],
+        },
       };
     }
-
-    return {
-      jsonrpc: '2.0',
-      id,
-      result: { content: [{ type: 'text', text: JSON.stringify(data) }] },
-    };
   }
 
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported MCP method: ${method}` } };
@@ -408,16 +759,17 @@ export async function handleMcpJsonRpc(
   driver: PamPluginDriver,
   body: any,
   appSlug = resolveDefaultBranding().app_slug,
+  context?: McpRuntimeContext,
 ): Promise<any | null> {
   if (Array.isArray(body)) {
     if (body.length === 0) {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid empty JSON-RPC batch' } };
     }
-    const results = await Promise.all(body.map((item) => handleSingleMcpJsonRpc(driver, item, appSlug)));
+    const results = await Promise.all(body.map((item) => handleSingleMcpJsonRpc(driver, item, appSlug, context)));
     const nonNull = results.filter((r) => r !== null);
     return nonNull.length > 0 ? nonNull : null;
   }
-  return handleSingleMcpJsonRpc(driver, body, appSlug);
+  return handleSingleMcpJsonRpc(driver, body, appSlug, context);
 }
 
 function hasInitializeMethod(body: any): boolean {
@@ -437,6 +789,7 @@ export class CloudIngressServer {
   httpServer: http.Server;
   boundPort: number;
   sseClients: Map<string, Set<http.ServerResponse>>;
+  lastMcpActivityMs: Map<string, number>;
   keepaliveTimer: NodeJS.Timeout | null;
 
   constructor(options: CloudIngressOptions) {
@@ -444,6 +797,7 @@ export class CloudIngressServer {
     this.publicBaseUrl = (options.publicBaseUrl || '').trim().replace(/\/+$/, '');
     this.boundPort = 0;
     this.sseClients = new Map();
+    this.lastMcpActivityMs = new Map();
     this.keepaliveTimer = null;
     this.httpServer = http.createServer((req, res) => {
       this.handleRequest(req, res).catch((err: any) => {
@@ -588,6 +942,22 @@ export class CloudIngressServer {
       return;
     }
 
+    const nowMs = Date.now();
+    this.lastMcpActivityMs.set(pluginId, nowMs);
+    this.options.onConsumerActivity?.(pluginId, nowMs);
+    const getConnectorStatus = () => {
+      const status: Record<string, any> = {};
+      for (const [pid, drv] of this.options.drivers.entries()) {
+        status[pid] = {
+          inbox_depth: drv.getInboxDepth(),
+          sse_connected: (this.sseClients.get(pid)?.size ?? 0) > 0,
+          has_auto_handler: drv.hasAutoHandler(),
+          last_mcp_activity_ms: this.lastMcpActivityMs.get(pid) ?? 0,
+        };
+      }
+      return status;
+    };
+
     // Streamable MCP DELETE -> session termination
     if (req.method === 'DELETE') {
       res.writeHead(204);
@@ -616,7 +986,7 @@ export class CloudIngressServer {
       req.on('end', async () => {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          const reply = await handleMcpJsonRpc(driver, parsed, branding.app_slug);
+          const reply = await handleMcpJsonRpc(driver, parsed, branding.app_slug, { getConnectorStatus });
           if (reply === null) {
             res.writeHead(202);
             res.end();
