@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type http from 'node:http';
 import { resolveDefaultBranding } from '@let-them-talk/proto';
 
@@ -299,6 +300,41 @@ export async function handleWellKnownAndOAuth(
   const branding = resolveDefaultBranding();
   const appName = opts.appName || branding.app_name;
   const tokenPrefix = opts.tokenPrefix || branding.token_prefix;
+
+  // 0. OpenAI Apps & Plugins Domain Verification Challenge (plain text token only)
+  if ((method === 'GET' || method === 'HEAD') && pathname === '/.well-known/openai-apps-challenge') {
+    let challenge = (process.env.PAM_OPENAI_APPS_CHALLENGE || '').trim();
+    if (!challenge) {
+      const candidates = [
+        process.env.PAM_OPENAI_CHALLENGE_FILE || '/var/lib/know-mesh/openai-apps-challenge.txt',
+        './data/openai-apps-challenge.txt',
+      ];
+      for (const filePath of candidates) {
+        try {
+          if (filePath && fs.existsSync(filePath)) {
+            const txt = fs.readFileSync(filePath, 'utf8').trim();
+            if (txt) {
+              challenge = txt;
+              break;
+            }
+          }
+        } catch {
+          // ignore unreadable candidate
+        }
+      }
+    }
+    if (challenge) {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      res.end(method === 'HEAD' ? undefined : challenge);
+    } else {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(method === 'HEAD' ? undefined : 'Not configured');
+    }
+    return true;
+  }
 
   // 1. RFC 9728 OAuth 2.0 Protected Resource Metadata
   if (

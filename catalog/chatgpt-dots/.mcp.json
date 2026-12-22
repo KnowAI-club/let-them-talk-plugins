@@ -1,14 +1,19 @@
 {
   "mcpServers": {
     "${PAM_APP_SLUG}": {
-      "type": "http",
       "url": "https://${PAM_DOMAIN}/ingress/chatgpt-dots/mcp",
-      "oauth": {
-        "discoveryUrl": "https://${PAM_DOMAIN}/.well-known/oauth-protected-resource",
-        "authorizationUrl": "https://${PAM_DOMAIN}/ingress/oauth/authorize?plugin_id=chatgpt-dots",
-        "tokenUrl": "https://${PAM_DOMAIN}/ingress/oauth/token",
-        "registrationUrl": "https://${PAM_DOMAIN}/ingress/oauth/register",
-        "scopes": "mcp:tools mcp:memory offline_access"
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://${PAM_DOMAIN}/ingress/oauth/authorize?plugin_id=chatgpt-dots",
+            "tokenUrl": "https://${PAM_DOMAIN}/ingress/oauth/token",
+            "registrationUrl": "https://${PAM_DOMAIN}/ingress/oauth/register",
+            "client": {
+              "mode": "dcr"
+            }
+          }
+        }
       }
     }
   }

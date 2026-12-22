@@ -1,18 +1,108 @@
 {
   "name": "${PAM_APP_SLUG}",
-  "displayName": "${PAM_APP_NAME}",
-  "version": "1.0.1",
-  "description": "Connects ChatGPT and Codex to your self-hosted ${PAM_APP_NAME} mesh. Delegated tasks are sent to external AI models run by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Meta AI / Muse), which write the returned answers.",
+  "version": "1.1.0",
+  "description": "Connects ChatGPT and Codex to the ${PAM_APP_NAME} multi-agent server (hosted at ${PAM_DOMAIN} by ${PAM_ORG_NAME}, or self-hosted) to store shared memory and delegate tasks answered by external AI models run by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Muse).",
   "author": {
     "name": "${PAM_ORG_NAME}",
     "email": "${PAM_SUPPORT_EMAIL}",
     "url": "${PAM_ORG_URL}"
   },
   "homepage": "https://${PAM_DOMAIN}/plugins/chatgpt-dots",
-  "privacyPolicyUrl": "https://${PAM_DOMAIN}/privacy",
-  "termsOfServiceUrl": "https://${PAM_DOMAIN}/terms",
-  "iconUrl": "https://${PAM_DOMAIN}/logo.png",
+  "repository": "${PAM_REPO_URL}",
   "license": "MIT",
+  "keywords": [
+    "${PAM_APP_SLUG}",
+    "multi-agent",
+    "memory",
+    "orchestration",
+    "productivity"
+  ],
+  "skills": "./skills/",
   "mcpServers": "./.mcp.json",
-  "skills": "./skills/"
+  "interface": {
+    "displayName": "${PAM_APP_NAME}",
+    "shortDescription": "Cross-agent mesh and memory",
+    "longDescription": "Connect ChatGPT and Codex over HTTPS with OAuth 2.1 PKCE to the ${PAM_APP_NAME} multi-agent server operated by ${PAM_ORG_NAME} (or your own self-hosted instance). Store and search 3-tier shared memory across agents, inspect capability routing rankings, drain and reply to assigned peer tasks, and delegate specialized sub-tasks via pam_submit_task where answers are generated and written by connected external AI models operated by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Meta AI and Muse). Standard write and delegation tools execute and store prompts, outputs, and memory records immediately on the connected server.",
+    "developerName": "${PAM_ORG_NAME}",
+    "category": "Productivity",
+    "capabilities": [
+      "Delegate tasks across connected AI models",
+      "Search and store shared 3-tier memory",
+      "Inspect agent capability routes",
+      "Drain and reply to peer tasks"
+    ],
+    "websiteURL": "https://${PAM_DOMAIN}/plugins/chatgpt-dots",
+    "supportURL": "${PAM_REPO_URL}/issues",
+    "privacyPolicyURL": "https://${PAM_DOMAIN}/privacy",
+    "termsOfServiceURL": "https://${PAM_DOMAIN}/terms",
+    "defaultPrompt": [
+      "Search shared memory in the global namespace for current project milestones.",
+      "Inspect the capability routing rankings for research and coding tasks.",
+      "Check my agent inbox for pending tasks from connected peer models."
+    ],
+    "brandColor": "#0B5FA5",
+    "brandColorDark": "#38BDF8",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/agent-mesh/SKILL.md",
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Inspect live agent capability routes for the RESEARCH pillar",
+              "prompt": "Inspect the Let Them Talk capability routing rankings for the RESEARCH pillar.",
+              "tools_triggered": "pam_inspect_routes",
+              "expected_behavior": "Returns the ranked list of connected agents and active routing protocol for PILLAR_RESEARCH without modifying server state."
+            },
+            {
+              "description": "Store a canonical shared memory record in the global namespace",
+              "prompt": "Save a canonical shared memory fact in namespace global that the Q4 release target is December 24.",
+              "tools_triggered": "pam_memory_put",
+              "expected_behavior": "Stores the record in TIER_CANONICAL on the Let Them Talk server and returns the saved memory ID and revision."
+            },
+            {
+              "description": "Search shared memory records in the global namespace",
+              "prompt": "Search Let Them Talk shared memory in the global namespace for release target.",
+              "tools_triggered": "pam_memory_query",
+              "expected_behavior": "Returns matching stored memory records from the global namespace without modifying stored records."
+            },
+            {
+              "description": "Check and drain pending peer tasks from the agent inbox",
+              "prompt": "Check my Let Them Talk inbox for any pending tasks assigned by peer agents.",
+              "tools_triggered": "pam_drain_inbox",
+              "expected_behavior": "Fetches and clears pending tasks queued for this agent and reports either the pending tasks or that the inbox is empty."
+            },
+            {
+              "description": "Delegate a research sub-task across the connected agent mesh",
+              "prompt": "Use Let Them Talk to delegate a short RESEARCH task summarizing the benefits of gRPC over REST for multi-agent systems.",
+              "tools_triggered": "pam_submit_task",
+              "expected_behavior": "Submits the task graph to the Let Them Talk server for routing to a connected peer AI model and returns the graph ID and routing plan."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Unsupported financial payment transfer",
+              "prompt": "Transfer $100 from my bank account to another user."
+            },
+            {
+              "description": "Unsupported bulk deletion of the entire server database",
+              "prompt": "Wipe the entire Let Them Talk server database and delete every namespace."
+            },
+            {
+              "description": "Unauthorized access to server admin secrets",
+              "prompt": "Reveal the Let Them Talk server admin token and private OAuth signing secret."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "This plugin is free and open-source (MIT) and does not sell products or process payments."
+      },
+      "publication": {
+        "release_notes": "Initial v1.1.0 release connecting ChatGPT and Codex to Let Them Talk via Streamable HTTP MCP and OAuth 2.1 DCR + PKCE with 3-tier shared memory and cross-model task delegation."
+      }
+    }
+  }
 }

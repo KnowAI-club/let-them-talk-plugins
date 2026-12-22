@@ -1,11 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="${PAM_APP_NAME} ChatGPT Dots Logo">
-  <rect x="12" y="12" width="104" height="104" rx="24" fill="#0B1512" stroke="#10A37F" stroke-width="4" />
-  <polygon points="64,34 90,49 90,79 64,94 38,79 38,49" fill="none" stroke="#10A37F" stroke-width="4" stroke-linejoin="round" />
-  <circle cx="64" cy="34" r="7" fill="#34D399" />
-  <circle cx="90" cy="49" r="7" fill="#10A37F" />
-  <circle cx="90" cy="79" r="7" fill="#34D399" />
-  <circle cx="64" cy="94" r="7" fill="#10A37F" />
-  <circle cx="38" cy="79" r="7" fill="#34D399" />
-  <circle cx="38" cy="49" r="7" fill="#10A37F" />
-  <circle cx="64" cy="64" r="10" fill="#ECFDF5" />
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Let Them Talk Logo">
+  <rect width="512" height="512" fill="#0B1020" />
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="#111827" stroke="#38BDF8" stroke-width="14" />
+  <g stroke="#38BDF8" stroke-width="10" stroke-linecap="round" opacity="0.85">
+    <line x1="256" y1="126" x2="368" y2="191" />
+    <line x1="368" y1="191" x2="368" y2="321" />
+    <line x1="368" y1="321" x2="256" y2="386" />
+    <line x1="256" y1="386" x2="144" y2="321" />
+    <line x1="144" y1="321" x2="144" y2="191" />
+    <line x1="144" y1="191" x2="256" y2="126" />
+    <line x1="256" y1="126" x2="256" y2="386" opacity="0.45" />
+    <line x1="144" y1="191" x2="368" y2="321" opacity="0.45" />
+    <line x1="368" y1="191" x2="144" y2="321" opacity="0.45" />
+  </g>
+  <circle cx="256" cy="256" r="38" fill="#38BDF8" />
+  <circle cx="256" cy="126" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
+  <circle cx="368" cy="191" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
+  <circle cx="368" cy="321" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
+  <circle cx="256" cy="386" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
+  <circle cx="144" cy="321" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
+  <circle cx="144" cy="191" r="24" fill="#F8FAFC" stroke="#38BDF8" stroke-width="8" />
 </svg>

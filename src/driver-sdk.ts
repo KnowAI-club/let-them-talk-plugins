@@ -101,6 +101,10 @@ export class PamPluginDriver {
   private resumeWaiters: Map<string, { resolve: (slices: ContextSlice[]) => void; reject: (err: Error) => void }>;
   private inboxQueue: TaskDispatch[];
   private errorListeners: Array<(err: any) => void>;
+  private manuallyClosed: boolean;
+  private fenced: boolean;
+  private reconnectTimer: NodeJS.Timeout | null;
+  private lastHeartbeatSec: number;
 
   constructor(config: PluginDriverConfig) {
     this.config = config;
@@ -116,6 +120,10 @@ export class PamPluginDriver {
     this.resumeWaiters = new Map();
     this.inboxQueue = [];
     this.errorListeners = [];
+    this.manuallyClosed = false;
+    this.fenced = false;
+    this.reconnectTimer = null;
+    this.lastHeartbeatSec = 25;
 
     const pam = loadPamProto();
     const creds = config.tlsRootCerts
@@ -149,6 +157,12 @@ export class PamPluginDriver {
   }
 
   async connect(): Promise<{ sessionId: string; leaseEpoch: number; localCasDir: string }> {
+    this.manuallyClosed = false;
+    this.fenced = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const hs: any = await new Promise((resolve, reject) => {
       this.controlClient.Handshake(
         {
@@ -171,7 +185,8 @@ export class PamPluginDriver {
     this.sessionId = hs.session_id;
     this.leaseEpoch = Number(hs.lease_epoch);
     this.localCasDir = hs.local_cas_dir || '';
-    this.openStream(Number(hs.heartbeat_interval_sec || 25));
+    this.lastHeartbeatSec = Number(hs.heartbeat_interval_sec || 25);
+    this.openStream(this.lastHeartbeatSec);
 
     return {
       sessionId: this.sessionId,
@@ -181,6 +196,10 @@ export class PamPluginDriver {
   }
 
   private openStream(heartbeatSec: number): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.stream) {
       try {
@@ -219,6 +238,10 @@ export class PamPluginDriver {
 
     stream.on('data', (frame: any) => {
       if (frame.error) {
+        if (frame.error.code === 'STALE_LEASE_EPOCH') {
+          this.fenced = true;
+          this.connected = false;
+        }
         for (const fn of this.errorListeners) fn(frame.error);
         if (frame.error.attempt_id && this.resumeWaiters.has(frame.error.attempt_id)) {
           const w = this.resumeWaiters.get(frame.error.attempt_id)!;
@@ -255,12 +278,21 @@ export class PamPluginDriver {
       }
     });
 
-    stream.on('end', () => {
+    const onStreamClosed = () => {
+      if (this.stream !== stream) return;
       this.connected = false;
-    });
-    stream.on('error', () => {
-      this.connected = false;
-    });
+      if (!this.manuallyClosed && !this.fenced && !this.reconnectTimer) {
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (!this.manuallyClosed && !this.fenced && this.leaseEpoch > 0) {
+            this.openStream(this.lastHeartbeatSec);
+          }
+        }, 1500);
+        this.reconnectTimer.unref?.();
+      }
+    };
+    stream.on('end', onStreamClosed);
+    stream.on('error', onStreamClosed);
   }
 
   private ackSeq(seqNo: number): void {
@@ -621,6 +653,11 @@ export class PamPluginDriver {
   }
 
   async disconnect(): Promise<void> {
+    this.manuallyClosed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.connected = false;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);

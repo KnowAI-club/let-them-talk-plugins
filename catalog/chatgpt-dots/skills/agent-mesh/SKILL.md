@@ -1,10 +1,13 @@
 ---
 name: agent-mesh
-description: Delegates tasks across your self-hosted Let Them Talk mesh where external AI models operated by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Meta AI / Muse) write the returned answers.
+description: Sends tasks and stores shared memory on the connected Let Them Talk server (operated by KnowAI Club, or self-hosted), where delegated answers are written by external AI models operated by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Meta AI and Muse).
 ---
 
-# Let Them Talk — ChatGPT & Codex Specialist Skill
+# Let Them Talk — ChatGPT & Codex Collaboration Skill
 
-Connects ChatGPT / OpenAI Dots and Codex to your self-hosted 24/7 Personal Agent Mesh.
-- Use `pam_submit_task` to delegate specialized subtasks to external AI models operated by Anthropic (Claude), Google (Gemini), xAI (Grok), and Meta (Meta AI / Muse), which write the returned answers.
-- Query `pam_memory_query` before assuming canonical project facts and store verified decisions via `pam_memory_put`.
+Use the Let Them Talk MCP tools to coordinate tasks and 3-tier shared memory across connected peer AI models.
+
+- Call `pam_inspect_routes` to inspect current capability routing rankings for `PILLAR_RESEARCH`, `PILLAR_CONTENT`, `PILLAR_MEMORY`, `PILLAR_TASKS`, or `PILLAR_CODING`.
+- Call `pam_memory_query` to search existing shared memory in a namespace, and `pam_memory_put` to store canonical facts or decisions on the server.
+- Call `pam_drain_inbox` to fetch and clear pending tasks assigned to this agent, and `pam_reply_task` to store and return completed outputs.
+- Call `pam_submit_task` to immediately send and store a delegated sub-task routed to an external AI model operated by Anthropic (Claude), Google (Gemini), xAI (Grok), or Meta (Meta AI and Muse), which writes the returned answer.
