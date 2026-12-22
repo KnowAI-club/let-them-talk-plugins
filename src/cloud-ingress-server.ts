@@ -37,7 +37,7 @@ const MCP_TOOLS = [
     name: 'pam_submit_task',
     title: 'Delegate Task to External AI Model',
     description:
-      "Immediately sends and stores the task prompt on the connected Let Them Talk server and routes it to a connected external AI model—operated by OpenAI (ChatGPT / Codex), Google (Gemini), xAI (Grok), Meta (Meta AI / Muse & Muse Spark), or Anthropic (Claude)—which executes the task and writes the returned answer or artifact. Dispatches immediately without an extra server-side confirmation prompt unless a server policy holds a restricted route for admin review. Set wait_ms > 0 to wait for completion and return the external AI model's written response.",
+      "Immediately sends and stores the task prompt on the connected Let Them Talk server and routes it to connected external AI models—operated by OpenAI (ChatGPT / Codex), Google (Gemini), xAI (Grok), Meta (Meta AI / Muse & Muse Spark), or Anthropic (Claude)—using a fast 2-wave parallel DAG. Defaults to Instant-ACK async background mode (wait_ms=0): returns accepted=true, graph_id, planned_nodes, and waves in milliseconds so you can acknowledge the user immediately while peer agents work autonomously in the background. Poll pam_get_task_graph(graph_id) for live per-node progress and hydrated outputs, or set wait_ms > 0 only when blocking for completion.",
     annotations: {
       title: 'Delegate Task to External AI Model',
       readOnlyHint: false,
@@ -59,7 +59,7 @@ const MCP_TOOLS = [
           type: 'string',
           description: 'Optional tool ID for DIFC policy check (or plugin-prefixed tool/alias such as grok_bot.x_research or chatgpt-dots).',
         },
-        wait_ms: { type: 'number', description: 'Optional ms to wait for TaskGraph completion and hydrate artifact outputs (default 0 = async).' },
+        wait_ms: { type: 'number', description: 'Optional ms to wait for TaskGraph completion (default 0 = Instant-ACK async background mode).' },
       },
       required: ['prompt'],
     },
@@ -126,6 +126,11 @@ const MCP_TOOLS = [
           type: 'boolean',
           description: 'If true, inspect queued pending tasks without removing them from the inbox.',
         },
+        hydrate: {
+          type: 'boolean',
+          description:
+            'If true (default when peek_only is false), pre-hydrate upstream artifact text and namespace shared memories onto each drained task so the worker can execute in 1 turn.',
+        },
       },
     },
   },
@@ -151,6 +156,23 @@ const MCP_TOOLS = [
         outcome: {
           type: 'string',
           enum: ['OUTCOME_SUCCEEDED', 'OUTCOME_PARTIAL', 'OUTCOME_REFUSED_CAPABILITY'],
+        },
+        memory: {
+          type: 'object',
+          description: 'Optional shared memory record to write atomically alongside task completion.',
+          properties: {
+            tier: {
+              type: 'string',
+              enum: ['TIER_SCRATCH', 'TIER_EPISODIC', 'TIER_CANONICAL', 'SCRATCH', 'EPISODIC', 'CANONICAL'],
+            },
+            namespace: { type: 'string' },
+            entity_id: { type: 'string' },
+            attribute_slot: { type: 'string' },
+            slot_id: { type: 'string' },
+            value_text: { type: 'string' },
+            expected_slot_revision: { type: 'number' },
+            ttl_sec: { type: 'number' },
+          },
         },
       },
       required: ['attempt_id', 'content'],
@@ -419,12 +441,11 @@ function buildExplicitTaskGraph(
 
   const has = (id: string) => nodes.some((n) => n.node_id === id);
   const edges: Array<{ from_node: string; to_node: string; role: string }> = [];
-  if (has('n_memory') && has('n_research')) edges.push({ from_node: 'n_memory', to_node: 'n_research', role: 'prior_memory' });
-  if (has('n_research') && has('n_coding')) edges.push({ from_node: 'n_research', to_node: 'n_coding', role: 'research_evidence' });
-  if (has('n_research') && has('n_tasks')) edges.push({ from_node: 'n_research', to_node: 'n_tasks', role: 'research_evidence' });
-  if (has('n_coding') && has('n_content')) edges.push({ from_node: 'n_coding', to_node: 'n_content', role: 'technical_artifact' });
-  else if (has('n_research') && has('n_content')) edges.push({ from_node: 'n_research', to_node: 'n_content', role: 'research_evidence' });
-  if (has('n_tasks') && has('n_content')) edges.push({ from_node: 'n_tasks', to_node: 'n_content', role: 'schedule_context' });
+  const wave2 = ['n_coding', 'n_tasks', 'n_content'].filter(has);
+  for (const target of wave2) {
+    if (has('n_memory')) edges.push({ from_node: 'n_memory', to_node: target, role: 'prior_memory' });
+    if (has('n_research')) edges.push({ from_node: 'n_research', to_node: target, role: 'research_evidence' });
+  }
 
   return { graph_id: graphId, nodes, edges, namespace: namespace || 'global' };
 }
@@ -498,10 +519,21 @@ async function hydrateTaskGraphOutputs(driver: PamPluginDriver, awaited: any) {
       };
     }),
   );
+  const nodeStates = Array.isArray(awaited.node_states) ? awaited.node_states : [];
+  const totalNodes = nodeStates.length > 0 ? nodeStates.length : hydratedOutputs.length;
+  const completedNodes =
+    nodeStates.length > 0
+      ? nodeStates.filter((ns: any) => ns.state === 'COMPLETED' || ns.state === 'FAILED').length
+      : hydratedOutputs.length;
   return {
     graph_id: awaited.graph_id,
     completed: Boolean(awaited.completed),
     status: awaited.status,
+    progress: {
+      completed_nodes: completedNodes,
+      total_nodes: totalNodes,
+    },
+    node_states: nodeStates,
     outputs: hydratedOutputs,
   };
 }
@@ -570,6 +602,7 @@ async function handleSingleMcpJsonRpc(
 
     try {
       if (name === 'pam_submit_task') {
+        const submitStartedAt = Date.now();
         const pillars: string[] =
           Array.isArray(args.pillars) && args.pillars.length > 0
             ? args.pillars
@@ -605,7 +638,26 @@ async function handleSingleMcpJsonRpc(
           });
         }
 
-        const waitMs = Number(args.wait_ms ?? 0);
+        const waitMs = Math.max(0, Number(args.wait_ms ?? 0));
+        const accepted = Boolean(
+          data?.graph_id &&
+            !(Array.isArray(data?.unsatisfied_pillars) && data.unsatisfied_pillars.length > 0) &&
+            !data?.approval_ticket_id,
+        );
+        const ackMs = Date.now() - submitStartedAt;
+        const baseStatus = data?.approval_ticket_id
+          ? 'PENDING_APPROVAL'
+          : Array.isArray(data?.unsatisfied_pillars) && data.unsatisfied_pillars.length > 0
+            ? 'UNSATISFIED'
+            : 'RUNNING';
+        data = {
+          accepted,
+          mode: waitMs > 0 ? 'SYNC_WAIT' : 'ASYNC_BACKGROUND',
+          ack_ms: ackMs,
+          status: baseStatus,
+          ...data,
+        };
+
         if (waitMs > 0 && data?.graph_id) {
           const awaited = await driver.awaitTaskGraph(data.graph_id, waitMs);
           const hydrated = await hydrateTaskGraphOutputs(driver, awaited);
@@ -613,6 +665,8 @@ async function handleSingleMcpJsonRpc(
             ...data,
             completed: hydrated.completed,
             status: hydrated.status,
+            progress: hydrated.progress,
+            node_states: hydrated.node_states,
             outputs: hydrated.outputs,
           };
         }
@@ -638,8 +692,58 @@ async function handleSingleMcpJsonRpc(
         if (category) logs = logs.filter((e: any) => String(e.category || '').toUpperCase() === category);
         data = { count: Math.min(logs.length, limit), logs: logs.slice(-limit) };
       } else if (name === 'pam_drain_inbox') {
-        const tasks = args.peek_only ? driver.peekInbox() : driver.drainInbox();
-        data = { pending_tasks: tasks, peek_only: Boolean(args.peek_only) };
+        const peekOnly = Boolean(args.peek_only);
+        const shouldHydrate = args.hydrate !== undefined ? Boolean(args.hydrate) : !peekOnly;
+        const tasks = peekOnly ? driver.peekInbox() : driver.drainInbox();
+        if (shouldHydrate && tasks.length > 0) {
+          const memCache = new Map<string, any[]>();
+          const hydratedTasks = await Promise.all(
+            tasks.map(async (task: any) => {
+              const hydratedInputs = await Promise.all(
+                (task.inputs || []).map(async (inp: any) => {
+                  let text = '';
+                  if (inp?.artifact) {
+                    try {
+                      const buf = await driver.getArtifact(inp.artifact);
+                      text = buf.toString('utf8').slice(0, 8192);
+                    } catch {
+                      text = inp.artifact.synopsis || '';
+                    }
+                  }
+                  return {
+                    role: inp?.role || 'upstream',
+                    sha256_hex: inp?.artifact?.sha256_hex || '',
+                    synopsis: inp?.artifact?.synopsis || '',
+                    text,
+                  };
+                }),
+              );
+              const ns = normalizeMcpNamespace(task.namespace || 'global');
+              if (!memCache.has(ns)) {
+                try {
+                  const qRes = await driver.queryMemory({
+                    namespace: ns,
+                    ftsQuery: '',
+                    tiers: [MemoryTier.CANONICAL, MemoryTier.EPISODIC],
+                    includeSuperseded: true,
+                    limit: 10,
+                  });
+                  memCache.set(ns, qRes?.records || []);
+                } catch {
+                  memCache.set(ns, []);
+                }
+              }
+              return {
+                ...task,
+                hydrated_inputs: hydratedInputs,
+                namespace_memories: memCache.get(ns) || [],
+              };
+            }),
+          );
+          data = { pending_tasks: hydratedTasks, peek_only: peekOnly, hydrated: true };
+        } else {
+          data = { pending_tasks: tasks, peek_only: peekOnly, hydrated: shouldHydrate };
+        }
       } else if (name === 'pam_reply_task') {
         const attemptId = String(args.attempt_id || '').trim();
         if (!attemptId) throw new Error('attempt_id is required');
@@ -651,8 +755,40 @@ async function handleSingleMcpJsonRpc(
           args.mime_type || 'text/markdown',
           summary,
         );
+        let memoryResult: any = undefined;
+        let memoryWarning: string | undefined = undefined;
+        if (args.memory && typeof args.memory === 'object' && typeof args.memory.value_text === 'string' && args.memory.value_text.trim()) {
+          try {
+            const memTier = normalizeMemoryTier(args.memory.tier);
+            const memNs = normalizeMcpNamespace(args.memory.namespace);
+            memoryResult = await driver.putMemory({
+              tier: memTier,
+              slotId: args.memory.slot_id,
+              canonical:
+                memTier === MemoryTier.CANONICAL
+                  ? {
+                      namespace: memNs,
+                      entity_id: args.memory.entity_id || 'user:self',
+                      attribute_slot: args.memory.attribute_slot || 'general.note',
+                    }
+                  : { namespace: memNs, entity_id: '', attribute_slot: '' },
+              valueText: args.memory.value_text.trim(),
+              expectedSlotRevision: args.memory.expected_slot_revision ?? 0,
+              ttlSec: args.memory.ttl_sec,
+            });
+          } catch (memErr: any) {
+            memoryWarning = String(memErr?.details || memErr?.message || 'Memory write failed');
+          }
+        }
         driver.sendTaskComplete(attemptId, outcome, ref, 50, summary);
-        data = { ok: true, attempt_id: attemptId, outcome, artifact: ref };
+        data = {
+          ok: true,
+          attempt_id: attemptId,
+          outcome,
+          artifact: ref,
+          ...(memoryResult ? { memory: memoryResult } : {}),
+          ...(memoryWarning ? { memory_warning: memoryWarning } : {}),
+        };
       } else if (name === 'pam_memory_put') {
         const tier = normalizeMemoryTier(args.tier);
         const namespace = normalizeMcpNamespace(args.namespace);
