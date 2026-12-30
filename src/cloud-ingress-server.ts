@@ -30,6 +30,7 @@ export interface CloudIngressOptions {
   drivers: Map<string, PamPluginDriver>;
   wakeProvider?: WakeProvider;
   onConsumerActivity?: (pluginId: string, tsMs: number) => void;
+  getAgentConnectors?: (pluginId: string) => any[];
 }
 
 const MCP_TOOLS = [
@@ -1050,6 +1051,24 @@ export class CloudIngressServer {
         tokenPrefix: branding.token_prefix,
       });
       if (handled) return;
+    }
+
+    const connMatch = /^\/ingress\/([a-z0-9-]+)\/connectors$/.exec(pathname);
+    if (connMatch && req.method === 'GET') {
+      const connPluginId = connMatch[1];
+      if (!this.checkAuthForPlugin(req, connPluginId)) {
+        const scopes = getOAuthConfig().supportedScopes.join(' ');
+        res.writeHead(401, {
+          'content-type': 'application/json',
+          'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="${scopes}"`,
+        });
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      const connectors = this.options.getAgentConnectors ? this.options.getAgentConnectors(connPluginId) : [];
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, plugin_id: connPluginId, connectors }));
+      return;
     }
 
     const match = /^\/ingress\/([a-z0-9-]+)\/mcp$/.exec(pathname);
